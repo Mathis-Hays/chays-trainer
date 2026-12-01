@@ -30,8 +30,10 @@ const seedGames = async (w, games) => {
         const list = ${JSON.stringify(games)}, end = Math.floor(Date.now() / 1000);
         const g = (x, i) => ({ rules: 'chess', uuid: (x.id || 'u') + i, end_time: end - i * 3600, time_class: 'blitz', rated: true, url: 'x', pgn: '[White "Moi"]\\n\\n' + x.pgn + ' *',
             white: { username: 'Moi', rating: 1500, result: x.r === 'w' ? 'win' : x.r === 'd' ? 'agreed' : 'resigned' }, black: { username: 'Lui', rating: 1500, result: x.r === 'w' ? 'resigned' : x.r === 'd' ? 'agreed' : 'win' } });
+        // Mois courant : un mois passé est tenu pour complet et n'est plus relu (sinon le test vieillit avec le calendrier).
+        const d = new Date(), month = d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0');
         window.fetch = async url => /archives$/.test(url)
-            ? { status: 200, ok: true, json: async () => ({ archives: ['https://api.chess.com/pub/player/moi/games/2026/11'] }) }
+            ? { status: 200, ok: true, json: async () => ({ archives: ['https://api.chess.com/pub/player/moi/games/' + month] }) }
             : { status: 200, ok: true, json: async () => ({ games: list.map(g) }) };
         appSettings.chesscomUser = 'Moi';
         switchHomeTab('stats'); initStats();
