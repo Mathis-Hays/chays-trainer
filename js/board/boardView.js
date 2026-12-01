@@ -442,8 +442,10 @@ function renderNavBoard() {
     _paintMovesBar(navCursor);
     // Jouer (Q6) : toucher l'échiquier ramène au présent ; repartir d'ici est un choix explicite, confirmé.
     const here = gameMode === 'play' ? { action: 'Repartir d’ici', icon: 'git-branch', title: 'Jouer depuis cette position (la suite de la ligne quitte l’écran, le répertoire ne change pas)', run: restartFromHere } : null;
+    // Au trait adverse, jouer un autre coup ouvre la variante (GameModes, play) : la barre d'état le dit.
+    const branch = gameMode === 'play' && _navSide() !== playerColor ? 'Jouez un autre coup adverse pour ouvrir une variante.' : '';
     setStatus(atStart ? 'Navigation — position initiale.'
-                      : `Navigation — coup ${navCursor + 1}/${moveHistory.length} : ${formatSanText(snap.san, snap.turnBefore)}`, 'info', '', here);
+                      : `Navigation — coup ${navCursor + 1}/${moveHistory.length} : ${formatSanText(snap.san, snap.turnBefore)}`, 'info', branch, here);
 }
 
 // « Repartir d'ici » (Jouer) : la position affichée devient la position de jeu, la suite de la ligne quitte l'écran.

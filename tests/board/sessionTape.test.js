@@ -165,6 +165,20 @@ const tick = (ms = 120) => new Promise(r => setTimeout(r, ms));
         assert.strictEqual(run('moveHistory.length'), 1, 'repartir d\'ici : la suite quitte l\'écran');
     });
 
+    await t('Jouer : au trait adverse dans le passé, un autre coup adverse ouvre la variante (1er décembre 2026)', async () => {
+        run(`startGame('w'); loadPositionFromPath(['e2e4', 'e7e5', 'g1f3'])`);
+        run('navGo(0)');                                           // après 1. e4 : les Noirs (l'adversaire) au trait
+        assert(/variante/.test($('#status-bar').textContent), 'la barre d\'état le dit');
+        run(`handleClick(${sq('c7')}); handleClick(${sq('c5')})`);
+        assert.strictEqual(run(`moveHistory.map(m => moveToStr(m.from, m.to)).join(' ')`), 'e2e4 c7c5', 'variante jouée');
+        assert.strictEqual(run('navCursor'), -1);
+        run(`loadPositionFromPath(['e2e4', 'e7e5', 'g1f3'])`);
+        run('navGo(1)');                                           // après 1… e5 : mon trait, toucher ramène au présent
+        run(`handleClick(${sq('d2')})`);
+        assert.strictEqual(run('moveHistory.length'), 3, 'à mon trait, la ligne reste intacte');
+        assert.strictEqual(run('navCursor'), -1);
+    });
+
     await t('Finales : ◀ ▶ parcourent la finale, toucher l\'échiquier ramène au présent (R16)', async () => {
         run(`startEndgame(ENDGAME_EXERCISES.find(x => x.kind === 'mate').id)`);
         await tick();

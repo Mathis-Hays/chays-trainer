@@ -290,7 +290,7 @@ function showHint() {
     if (mode.onHint) { mode.onHint(); return; }
     if (mode.inputBlocked()) return;
     if (mode.sessionCursor) mode.backToLive();                    // séance : l'indice porte sur la position en cours
-    else if (navCursor !== -1 && !mode.backToLive()) _syncEngineToNavCursor();   // Jouer : l'indice porte sur le présent
+    else if (navCursor !== -1 && !mode.backToLive(true)) _syncEngineToNavCursor();   // Jouer : l'indice porte sur le présent
     if (turn !== playerColor) {
         setStatus("L'indice n'est disponible que pour vos propres coups.", 'info');
         return;

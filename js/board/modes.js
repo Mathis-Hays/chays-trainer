@@ -36,9 +36,12 @@ const GameModes = (function () {
     const register = (name, hooks) => { table[name] = Object.assign({}, DEFAULTS, hooks); };
 
     // Jouer (chantier « L'échiquier de Chays », Q6) : toucher l'échiquier en regardant le passé ramène au présent,
-    // comme en séance ; « Repartir d'ici » (barre d'état, restartFromHere) crée la variante.
-    const backToPresent = () => {
+    // comme en séance ; « Repartir d'ici » (barre d'état, restartFromHere) crée la variante. Au trait adverse
+    // (1er décembre 2026), jouer un autre coup ouvre directement la variante : mon coup est unique, les siens non.
+    // always : revenir au présent quel que soit le camp au trait (l'Indice).
+    const backToPresent = (always) => {
         if (typeof navCursor === 'undefined' || navCursor === -1) return false;
+        if (!always && _navSide() !== playerColor) return false;
         navGo(moveHistory.length - 1);
         return true;
     };
