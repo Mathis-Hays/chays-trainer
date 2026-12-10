@@ -21,6 +21,25 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok  ', name); };
         assert.deepStrictEqual(r, { wStart: 3, wAfterE5: 1, wAfterE4: 0, bAfterE4: 1, bStart: 0 });
     });
 
+    await t('refresh : par paquets, rien de rejoué ni d\'annoncé quand l\'archive ne change pas, une nouvelle partie seule rejouée', async () => {
+        const r = JSON.parse(await run(`(async () => {
+            const g = (id, sans) => ({ id, color: 'w', sans });
+            let list = [g('a', ['e4', 'e5', 'Nf3']), g('b', ['d4', 'd5'])], calls = 0, ready = 0;
+            const all = GameArchive.all, uci = GamePositions.uciOf;
+            GameArchive.all = async () => list;
+            GamePositions.uciOf = (p, s) => { calls++; return uci(p, s); };
+            Bus.on('seen:ready', () => { ready++; });
+            const out = [];
+            await SeenPositions.refresh(); out.push([calls, ready, SeenPositions.count('w', Chess.key(Chess.start()))]);
+            await SeenPositions.refresh(); out.push([calls, ready]);
+            list = list.concat([g('c', ['c4'])]);
+            await SeenPositions.refresh(); out.push([calls, ready, SeenPositions.count('w', Chess.key(Chess.start()))]);
+            GameArchive.all = all; GamePositions.uciOf = uci;
+            return JSON.stringify(out);
+        })()`));
+        assert.deepStrictEqual(r, [[5, 1, 2], [5, 1], [6, 2, 3]]);
+    });
+
     // Six positions aux Blancs, toutes fragiles ; cinq vues en partie.
     run(`(() => {
         const line = ${JSON.stringify(LINE)}, db = {}, keys = [];

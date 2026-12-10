@@ -27,6 +27,40 @@ const c = (over = {}) => ({ P: 0, N: 0, B: 0, R: 0, Q: 0, p: 0, n: 0, b: 0, r: 0
         assert.deepStrictEqual([f.qt, f.me, f.opp], [0, 'q', 'k']);
     });
 
+    await t('uciOf : la lecture directe du SAN rend le coup joué (400 parties aléatoires, promotions, roques, prise en passant, clouages)', () => {
+        const r = JSON.parse(w.eval(`(() => {
+            let seed = 7, bad = [], plies = 0;
+            const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+            const fens = [null, '4k3/1P6/8/8/8/8/6p1/4K3 w - - 0 1', 'r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1', '4k3/8/8/1b6/8/3N1N2/8/4K3 w - - 0 1', 'k7/8/8/8/R6R/8/8/R3K3 w Q - 0 1'];
+            for (let gIx = 0; gIx < 400; gIx++) {
+                const f = fens[gIx % fens.length];
+                let pos = f ? Chess.fromFen(f) : Chess.start();
+                for (let i = 0; i < 80; i++) {
+                    const legal = Chess.legalMoves(pos);
+                    if (!legal.length) break;
+                    const u = legal[rnd(legal.length)], san = Chess.san(pos, u);
+                    const got = GamePositions.uciOf(pos, san);
+                    plies++;
+                    if (got !== u && !(u.length === 4 && got === u + 'q')) bad.push([Chess.fen(pos), san, u, got]);
+                    pos = Chess.play(pos, u);
+                }
+            }
+            return JSON.stringify({ plies, bad: bad.slice(0, 5) });
+        })()`));
+        assert.deepStrictEqual(r.bad, []);
+        assert(r.plies > 20000, r.plies);
+    });
+
+    await t('uciOf : SAN impossible ou ambigu tranché par le moteur', () => {
+        const u = (fen, san) => w.eval(`GamePositions.uciOf(${fen ? `Chess.fromFen('${fen}')` : 'Chess.start()'}, '${san}')`);
+        assert.strictEqual(u(null, 'Qh8'), null);
+        assert.strictEqual(u(null, 'e5'), null);
+        assert.strictEqual(u(null, 'Nd2'), null, 'case occupée par ma pièce');
+        // Deux cavaliers vers d2, celui de b1 cloué par la tour a1 : « Nd2 » sans précision vise celui de f3.
+        assert.strictEqual(u('4k3/8/8/8/8/5N2/8/rN2K3 w - - 0 1', 'Nd2'), 'f3d2');
+        assert.strictEqual(u(null, 'O-O'), null, 'roque impossible : le moteur refuse');
+    });
+
     await t('partie illisible : marquée, sans bloquer', () => {
         assert.strictEqual(feat(['e4', 'Qh8']).bad, 1);
     });

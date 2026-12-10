@@ -18,8 +18,56 @@ const GamePositions = (function () {
 
     // ─── LECTURE DES COUPS ───────────────────────────────────────────────────
     const clean = san => String(san).replace(/[+#!?]/g, '');
+    const KNIGHT = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+    const KING = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+    const LINES = { R: [[1, 0], [-1, 0], [0, 1], [0, -1]], B: [[1, 1], [1, -1], [-1, 1], [-1, -1]] };
+    LINES.Q = LINES.R.concat(LINES.B);
+    const sq = (r, c) => r * 8 + c, nameOf = i => 'abcdefgh'[i % 8] + (Math.floor(i / 8) + 1);
+
+    // Lecture directe du SAN (parties archivées : 300 000 coups au lancement) : seules les pièces du bon type qui
+    // atteignent la case. Une seule candidate : le coup ; aucune, plusieurs (pièce clouée) ou un roque : null, uciOf tranche.
+    function fastUci(pos, want) {
+        const b = pos.board, w = pos.turn === 'w', own = p => !!p && (p === p.toUpperCase()) === w;
+        const m = /^([KQRBN])?([a-h])?([1-8])?(x)?([a-h])([1-8])(?:=?([QRBN]))?$/.exec(want);
+        if (!m) return null;
+        const piece = m[1] || 'P', tc = m[5].charCodeAt(0) - 97, tr = +m[6] - 1, to = sq(tr, tc);
+        if (own(b[to])) return null;
+        const mine = w ? piece : piece.toLowerCase(), found = [];
+        if (piece === 'P') {
+            const d = w ? 1 : -1, last = w ? 7 : 0, fr = tr - d;
+            if (fr < 0 || fr > 7) return null;
+            if (m[4]) {
+                if (!m[2]) return null;
+                const fc = m[2].charCodeAt(0) - 97;
+                if (Math.abs(fc - tc) === 1 && b[sq(fr, fc)] === mine) found.push(sq(fr, fc));
+            } else if (!m[2] || m[2] === m[5]) {
+                if (b[to]) return null;
+                if (b[sq(fr, tc)] === mine) found.push(sq(fr, tc));
+                else if (!b[sq(fr, tc)] && tr === (w ? 3 : 4) && b[sq(fr - d, tc)] === mine) found.push(sq(fr - d, tc));
+            }
+            if (found.length !== 1) return null;
+            return nameOf(found[0]) + nameOf(to) + (tr === last ? (m[7] || 'Q').toLowerCase() : '');
+        }
+        if (m[7]) return null;
+        const from = (r, c) => {
+            if (r < 0 || r > 7 || c < 0 || c > 7 || b[sq(r, c)] !== mine) return;
+            if (m[2] && m[2].charCodeAt(0) - 97 !== c) return;
+            if (m[3] && +m[3] - 1 !== r) return;
+            found.push(sq(r, c));
+        };
+        if (piece === 'N' || piece === 'K') (piece === 'N' ? KNIGHT : KING).forEach(([dr, dc]) => from(tr + dr, tc + dc));
+        else LINES[piece].forEach(([dr, dc]) => {
+            for (let r = tr + dr, c = tc + dc; r >= 0 && r < 8 && c >= 0 && c < 8; r += dr, c += dc) {
+                if (b[sq(r, c)]) { from(r, c); break; }
+            }
+        });
+        return found.length === 1 ? nameOf(found[0]) + nameOf(to) : null;
+    }
+
     function uciOf(pos, san) {
-        const want = clean(san), to = /([a-h][1-8])(?:=?[QRBN])?$/.exec(want);
+        const want = clean(san), fast = fastUci(pos, want);
+        if (fast) return fast;
+        const to = /([a-h][1-8])(?:=?[QRBN])?$/.exec(want);
         const legal = Chess.legalMoves(pos), near = to ? legal.filter(u => u.slice(2, 4) === to[1]) : legal;
         return near.find(u => clean(Chess.san(pos, u)) === want) || null;
     }
