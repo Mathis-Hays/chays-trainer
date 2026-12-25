@@ -149,6 +149,17 @@ const visible = w => !$(w, '#account-overlay').classList.contains('hidden');
         click(w2, '[data-act="choose:upload"]'); assert(!w2.localStorage.getItem('chessTrainer_syncIntent'));  // choisir une carte n'envoie rien
         assert.strictEqual($(w2, '.account-choice[aria-checked="true"]').dataset.act, 'choose:upload');
     });
+    await t('autre compte sur l\'appareil : « Récupérer mon compte » conseillé, jamais d\'envoi automatique, même après « Plus tard »', async () => {
+        for (const remote of [true, false]) {
+            const be2 = makeBackend(); be2.addUser('ana@test.fr', 'motdepasse1');
+            const w2 = remote ? await mkBoth({ store: { openingDB_Général_w: JSON.stringify({ a: { move: 'e2e4' } }), chessTrainer_syncIntent: JSON.stringify({ user: 'autre', strategy: 'merge', done: true }) } })
+                : await bootA({ backend: be2, store: { openingDB_Général_w: JSON.stringify({ a: { move: 'e2e4' } }), chessTrainer_syncIntent: JSON.stringify({ user: 'autre', strategy: 'merge', done: true }) } });
+            await w2.eval('Auth').signIn('ana@test.fr', 'motdepasse1'); await flush();
+            assert.strictEqual($(w2, '.account-choice[aria-checked="true"]').dataset.act, 'choose:download');
+            assert.strictEqual($(w2, '.account-choice em').closest('.account-choice').dataset.act, 'choose:download');
+            assert.strictEqual(JSON.parse(w2.localStorage.getItem('chessTrainer_syncIntent')).user, 'autre', 'rien d\'appliqué sans choix');
+        }
+    });
     await t('choix « Fusionner » : intention enregistrée, tout marqué à envoyer, événement émis, aucune confirmation', async () => {
         const w2 = await mkBoth(); await w2.eval('Auth').signIn('ana@test.fr', 'motdepasse1'); await flush();
         let evt = null; w2.addEventListener('chays-sync-intent', e => { evt = e.detail; });

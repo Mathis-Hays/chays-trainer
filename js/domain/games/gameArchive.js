@@ -14,6 +14,8 @@
  * 12 mois par défaut ; backfill remonte tout l'historique, MAX_PER_SITE parties au plus.
  * Requêtes l'une après l'autre, comme le demandent les deux sites ; Lichess est lu en flux. Sans IndexedDB : mémoire de la session.
  * Niveau réel : dernier Elo par site et par cadence, gardé en résumé (chessTrainer_eloLevels, local) pour être lu sans attendre IndexedDB.
+ * Comptes : l'appareil garde les parties de tous les pseudos déjà reliés (revenir à l'un d'eux ne retélécharge rien), mais all() et level()
+ *   ne rendent que celles des pseudos reliés maintenant. checkAccounts(), appelé quand les pseudos ont pu changer, annonce Bus 'games:accounts'.
  *   level() applique le choix mémorisé (préférences eloSite, eloSpeed) ; Statistiques, Compte et l'explorateur Lichess le partagent.
  */
 
@@ -130,10 +132,23 @@ const GameArchive = (function () {
         const sp = own[speed] ? speed : Object.keys(own).sort((a, b) => own[b].n - own[a].n)[0];
         return { r: own[sp].r, site: at, speed: sp, sites, speeds: SPEEDS.filter(([s]) => own[s]) };
     }
+    // Pseudo relié à un site, en minuscules comme dans les parties ; '' sans compte.
+    const userOf = site => (appSettings[USER_PREF[site]] || '').trim().toLowerCase();
+    const isMine = g => !!g.user && g.user === userOf(g.site);
+    const who = () => Object.keys(SITE_NAME).map(userOf).join('|');
+    let lastWho = null;
+    function checkAccounts() {
+        const now = who(), changed = lastWho !== null && now !== lastWho;
+        lastWho = now;
+        if (changed && typeof Bus !== 'undefined') Bus.emit('games:accounts');
+        return changed;
+    }
+
     // Niveau réel du joueur, ou null sans partie classée d'un compte relié.
     function level() {
-        const linked = Object.keys(SITE_NAME).filter(s => appSettings[USER_PREF[s]].trim());
-        return pickElo(dataStore.getJSON(LEVELS_KEY, null) || {}, linked, appSettings.eloSite, appSettings.eloSpeed);
+        const levels = dataStore.getJSON(LEVELS_KEY, null) || {}, own = levels.who || null;      // résumé d'avant décembre 2026 : sans pseudo
+        const linked = Object.keys(SITE_NAME).filter(s => userOf(s) && (!own || own[s] === userOf(s)));
+        return pickElo(levels, linked, appSettings.eloSite, appSettings.eloSpeed);
     }
 
     // ─── STOCKAGE ────────────────────────────────────────────────────────────
@@ -151,8 +166,10 @@ const GameArchive = (function () {
         });
         return dbp;
     }
+    // Parties des comptes reliés, de la plus ancienne à la plus récente.
     async function all() {
-        const list = withPreGame(await read()), levels = eloLevels(list);
+        const list = withPreGame((await read()).filter(isMine)), levels = eloLevels(list);
+        levels.who = Object.fromEntries(Object.keys(SITE_NAME).map(s => [s, userOf(s)]));
         if (JSON.stringify(levels) !== JSON.stringify(dataStore.getJSON(LEVELS_KEY, null))) dataStore.setJSON(LEVELS_KEY, levels);
         return list;
     }
@@ -234,14 +251,17 @@ const GameArchive = (function () {
     }
 
     // Range des parties reçues ; une partie déjà connue n'est réécrite que si sa version est dépassée. Au-delà de MAX_PER_SITE, les plus anciennes partent.
+    // Partie jouée entre deux de mes pseudos : chacun garde la sienne (identifiant suivi du pseudo pour le second).
     async function store(have, pulled) {
+        const owner = new Map((await read()).map(g => [g.id, g.user]));
+        pulled.forEach(g => { if (owner.has(g.id) && owner.get(g.id) !== g.user) g.id += '|' + g.user; });
         const byId = new Map(have.map(g => [g.id, g])), fresh = pulled.filter(g => !byId.has(g.id) || (byId.get(g.id).v || 1) < SCHEMA);
         fresh.forEach(g => byId.set(g.id, g));
         const total = [...byId.values()].sort((a, b) => a.at - b.at);
         await write(fresh, total.slice(0, Math.max(0, total.length - MAX_PER_SITE)).map(g => g.id));
         return fresh.length;
     }
-    async function mine(site, user) { const u = user.toLowerCase(); return (await all()).filter(g => g.site === site && g.user === u); }
+    async function mine(site, user) { const u = user.toLowerCase(); return (await read()).filter(g => g.site === site && g.user === u); }
 
     // Complète l'archive d'un site depuis la dernière partie à jour (12 mois sans archive) ; renvoie le nombre de parties écrites. Erreur : 'user' | 'limit' | 'http'.
     async function sync(site, user, onProgress = () => {}) {
@@ -264,9 +284,11 @@ const GameArchive = (function () {
     }
 
     // Archive antérieure au résumé : il est calculé une fois, sans attendre l'ouverture des Statistiques, après l'intro.
-    if (typeof window !== 'undefined' && dataStore.get(LEVELS_KEY) === null) Bus.afterIntro(() => { all().catch(() => {}); }, 300);
+    if (typeof window !== 'undefined' && !(dataStore.getJSON(LEVELS_KEY, null) || {}).who) Bus.afterIntro(() => { all().catch(() => {}); }, 300);
+
+    lastWho = who();
 
     const saveDerived = list => write(list, []);             // résultats calculés sur des parties déjà gardées
 
-    return { SITE_NAME, SCHEMA, MATE, saveDerived, sansFromPgn, clocksFromPgn, fromChesscom, fromLichess, tally, withPreGame, outdated, eloSeries, eloLevels, pickElo, level, all, sync, backfill };
+    return { SITE_NAME, SCHEMA, MATE, saveDerived, sansFromPgn, clocksFromPgn, fromChesscom, fromLichess, tally, withPreGame, outdated, eloSeries, eloLevels, pickElo, level, who, checkAccounts, all, stored: read, sync, backfill };
 })();

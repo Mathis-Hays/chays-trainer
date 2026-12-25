@@ -25,6 +25,7 @@ function refreshViews(keys) {
     if (!_viewHidden('data-overlay') && typeof renderDataPanel === 'function') attempt(renderDataPanel);
     if (typeof refreshTree === 'function') attempt(refreshTree);
     if (keys.includes('chessTrainer_prefs') && typeof applySyncedPrefs === 'function') attempt(applySyncedPrefs);
+    if (typeof GameArchive !== 'undefined') attempt(GameArchive.checkAccounts);      // pseudos reçus d'un autre compte ou appareil
 }
 
 Bus.on('data:changed', refreshViews);

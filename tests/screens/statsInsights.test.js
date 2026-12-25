@@ -168,6 +168,30 @@ const PGN = `1. e4 ${clk(2, 58)} 1... e5 ${clk(2, 50)} 2. Nf3 ${clk(2, 56)} 2...
         assert(/^Avance à l'horloge\+\d+ %$/.test(fact.textContent.trim().replace(/\s+/g, ' ').replace(/horloge /, 'horloge')), fact.textContent);
     });
 
+    await t('changement de pseudo : l\'écran et l\'Elo ne montrent plus que le compte relié, puis l\'ancien au retour', async () => {
+        const users = () => JSON.parse(w.eval(`JSON.stringify([...new Set((StatsGames.games() || []).map(g => g.user))])`));
+        const before = w.eval('StatsGames.games().length');
+        w.eval(`window.__fetch = window.fetch; window.fetch = async url => /archives$/.test(url) ? { status: 200, ok: true, json: async () => ({ archives: ['https://a/2026/12'] }) }
+            : { status: 200, ok: true, json: async () => ({ games: [0, 1, 2].map(i => ({ rules: 'chess', uuid: 'z' + i, end_time: Math.floor(Date.now() / 1000) - i * 60, time_class: 'blitz', time_control: '180', rated: true, url: 'x',
+                pgn: '1. e4 e5 2. Nf3 *', white: { username: 'Zoe', rating: 2100, result: 'win' }, black: { username: 'Lui', rating: 2000, result: 'resigned' } })) }) };
+            setPref('chesscomUser', 'Zoe');`);
+        assert.deepStrictEqual(users(), [], 'rien de l\'ancien compte, dès le changement');
+        await tick();
+        assert.deepStrictEqual(users(), ['zoe'], 'parties du nouveau compte chargées toutes seules');
+        assert.strictEqual(w.eval('StatsGames.games().length'), 3);
+        assert.strictEqual(w.eval('StatsGames.analysed().length'), 3);
+        assert.strictEqual(w.eval('GameArchive.level().r'), 2100);
+        assert(/3 parties/.test($('#stats-games .st-h').textContent), $('#stats-games .st-h').textContent);
+        w.eval(`window.fetch = async () => { throw new Error('réseau inutile'); }; setPref('chesscomUser', 'Moi');`);
+        await tick();
+        assert.deepStrictEqual(users(), ['moi']);
+        assert.strictEqual(w.eval('StatsGames.games().length'), before);
+        assert(!$('#stats-games .sg-err'), 'retour sans réseau');
+        w.eval(`setPref('chesscomUser', '')`);
+        await tick(100);
+        assert(/Reliez un compte/.test($('#stats-games').textContent), 'aucun compte : aucune statistique');
+    });
+
     assert.deepStrictEqual(errors, []);
     w.close();
     console.log(`\n${n} tests réussis.`);

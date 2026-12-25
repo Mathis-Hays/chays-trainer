@@ -564,8 +564,9 @@ const StatsInsights = (function () {
         if (!shouldRun() || GameEval.running() || !GameEval.pending(games).length) return;
         st.evalError = '';
         st.shown = 0;
+        const who = GameArchive.who(), same = () => who === GameArchive.who();      // autre pseudo relié : on passe à ses parties
         GameEval.run(games, {
-            shouldRun, first: firstOf(),
+            shouldRun: () => same() && shouldRun(), first: firstOf(),
             onGame: () => {
                 if (!inView()) st.bgLeft--;
                 const box = document.getElementById('si-eval');
@@ -577,6 +578,7 @@ const StatsInsights = (function () {
             }
         }).catch(() => { st.evalError = 'Le moteur ne répond pas. Réessayez plus tard.'; }).then(() => {
             refreshView(); Bus.emit('games:evaluated');
+            if (!same()) { pump(); return; }
             if (st.bgLeft > 0 && GameEval.pending(games).length) background();
         });
     }
@@ -609,6 +611,11 @@ const StatsInsights = (function () {
     }
 
     const repaint = () => StatsGames.repaint();
+    // Site filtré dont le compte vient d'être délié : le filtre retombe sur tous les sites.
+    Bus.on('games:accounts', () => {
+        if (st.site === 'all' || (appSettings[st.site === 'lichess' ? 'lichessUser' : 'chesscomUser'] || '').trim()) return;
+        st.site = 'all'; saveFilters(); repaint();
+    });
     registerActions({
         statsInPeriod: p => { st.period = Number(p); saveFilters(); statsRerender(); },
         statsInSite: s => { st.site = s; saveFilters(); if (s !== 'all') setPref('eloSite', s); statsRerender(); },

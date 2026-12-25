@@ -447,6 +447,7 @@ function setPref(key, value) {
     appSettings[key] = value;
     saveSettings();
     switch (key) {
+        case 'chesscomUser': case 'lichessUser': GameArchive.checkAccounts(); break;
         case 'boardTheme': applyBoardTheme(); break;
         case 'pieceSet':
             applyPieceSet(); _redrawBoardViews();

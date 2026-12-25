@@ -9,7 +9,7 @@
  *   Bus.afterIntro(fn, ms?)    tâche lourde du lancement : après la fin de l'intro (« intro:done », tout de suite sans
  *                              écran de lancement), puis ms millisecondes, puis au premier moment libre (requestIdleCallback)
  * Événements : data:changed (clés reçues de la synchro) · data:imported · trash:restored · backup:changed ·
- * sync:status · i18n:lang · ui:refresh · elo:choice (site ou cadence de l'Elo) · app:ready (premier rendu de l'accueil,
+ * games:accounts (pseudo Chess.com ou Lichess changé, GameArchive.checkAccounts) · sync:status · i18n:lang · ui:refresh · elo:choice (site ou cadence de l'Elo) · app:ready (premier rendu de l'accueil,
  * app.js ; le rideau du lancement l'attend) · intro:done (rideau levé, splash.js) · game:show (couleur : afficher l'écran
  * de jeu, showGameScreen d'app.js ; émis par l'éditeur de position).
  */

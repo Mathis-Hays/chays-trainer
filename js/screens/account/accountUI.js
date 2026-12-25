@@ -272,10 +272,13 @@ const AccountUI = (function () {
     function viewChooser() {
         const c = chooser, l = c.local.positions, r = c.remote.positions, pos = n => plural(n, 'position', 'positions');
         const cards = [
-            ['merge', 'git-merge', 'Fusionner', 'Réunit les deux : pour une position commune, les essais et erreurs sont additionnés. Rien n\'est perdu.', `${l} + ${r} · rien n'est perdu`],
+            ['merge', 'git-merge', 'Fusionner', switched ? 'Mélange les deux comptes : répertoires et statistiques sont additionnés.' : 'Réunit les deux : pour une position commune, les essais et erreurs sont additionnés. Rien n\'est perdu.', `${l} + ${r} · rien n'est perdu`],
             ['upload', 'upload', 'Envoyer cet appareil', 'Le contenu en ligne est remplacé par celui de cet appareil.', `le compte reprend ${pos(l)}`],
             ['download', 'download', 'Récupérer mon compte', 'Cet appareil est remplacé par le contenu en ligne. Une sauvegarde locale (.json) vous sera proposée avant.', `cet appareil reprend ${pos(r)}`]
         ];
+        // Données d'un autre compte sur l'appareil : repartir du seul compte connecté est conseillé, fusionner cumulerait les deux.
+        const best = switched ? 'download' : 'merge';
+        cards.sort((a, b) => (b[0] === best) - (a[0] === best));
         return `<div class="account-auth">
             <div class="panel-sub">Cet appareil et le compte <strong>${esc((Auth.user() || {}).email || '')}</strong> contiennent tous deux des données. Rien n'est envoyé avant votre choix.</div>
             ${switched ? `<div class="pgn-note warn">${icon('alert-triangle')} Cet appareil contenait des données d'un autre compte.</div>` : ''}
@@ -283,7 +286,7 @@ const AccountUI = (function () {
             <div class="account-choices" role="radiogroup" aria-label="Première synchronisation">${cards.map(([s, ic, title, desc, fig]) =>
                 `<button type="button" class="account-choice" role="radio" aria-checked="${s === pickStrategy}" data-act="choose:${s}">
                     <span class="acct-choice-ic">${icon(ic)}</span>
-                    <span class="acct-choice-t"><span class="account-choice-title">${title}${s === 'merge' ? ' <em>recommandé</em>' : ''}</span>
+                    <span class="acct-choice-t"><span class="account-choice-title">${title}${s === best ? ' <em>recommandé</em>' : ''}</span>
                     <span class="account-choice-desc">${desc}</span><span class="acct-choice-fig">${fig}</span></span></button>`).join('')}
             </div>
             <button class="btn btn-primary account-submit acct-continue" type="button" data-act="strategy-go">Continuer</button>
@@ -346,6 +349,7 @@ const AccountUI = (function () {
             const name = panelApi.el.querySelector('#acct-name'), sub = panelApi.el.querySelector('#acct-sub'), u = Auth.user() || {};
             if (name) name.textContent = (appSettings.pseudo || '').trim() || u.email || '';
             if (sub) sub.textContent = _subLine(u, (appSettings.pseudo || '').trim());
+            if (kind === 'text-commit' && (key === 'chesscomUser' || key === 'lichessUser')) GameArchive.checkAccounts();
             if (key === 'pseudo' && typeof renderHomeSummary === 'function') renderHomeSummary();
             return;
         }
@@ -388,17 +392,18 @@ const AccountUI = (function () {
     // ask : connexion par un lien non demandé ici, ou changement de compte → les données de cet appareil
     // ne partent jamais sans que l'utilisateur l'ait choisi (fenêtre « Première synchronisation »).
     async function ensureIntent(opts) {
-        const ask = !!(opts && opts.ask);
         const u = Auth.user();
         if (!u || choosing) return;
         const cur = SyncIntent.get();
         if (cur && cur.user === u.id) return;
+        if (cur && cur.user) switched = true;                          // choix remis à « Plus tard » : toujours les données de l'autre compte
+        const ask = switched || !!(opts && opts.ask);
         choosing = true;
         try {
             const r = await CloudClient.listDocs();
             if (!r.ok || Auth.user() !== u) return;                    // hors ligne : on réessaiera à la prochaine ouverture / connexion
             const local = countLocal(), remote = countRemote(r.docs);
-            if (!local.has && !remote.has) return applyStrategy('merge');
+            if (!local.has && !remote.has) return applyStrategy(switched ? 'download' : 'merge');      // ni pseudos ni activité de l'autre compte
             if (local.has && !remote.has && !ask) {
                 applyStrategy('upload');
                 return toast(`Vos ${plural(local.positions, 'position', 'positions')} vont être sauvegardées dans votre compte.`);
@@ -407,7 +412,7 @@ const AccountUI = (function () {
                 applyStrategy('download');
                 return toast(`Vos ${plural(remote.positions, 'position', 'positions')} en ligne vont être récupérées.`);
             }
-            chooser = { local, remote }; pickStrategy = 'merge';
+            chooser = { local, remote }; pickStrategy = switched ? 'download' : 'merge';
             open('chooser');
         } finally { choosing = false; }
     }
@@ -439,6 +444,7 @@ const AccountUI = (function () {
         const r = await Auth.deleteAccount();
         setBusy(false);
         if (!r.ok) return msg(r.message, 'err');
+        SyncIntent.clear(); SyncMeta.reset(); switched = false;                   // ces données n'appartiennent plus à aucun compte
         confirmDelete = false;
         close();
         toast('Votre compte a été supprimé. Vos données restent sur cet appareil.');

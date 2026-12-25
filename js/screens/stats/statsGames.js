@@ -21,6 +21,21 @@ const StatsGames = (function () {
     const linked = () => Object.entries(users()).filter(([, u]) => u);
     const pct = v => `${v} %`;
 
+    // Pseudo changé depuis le dernier chargement : les parties de l'ancien compte ne sont plus montrées, même un instant.
+    // Pendant une récupération, run() recharge à la fin.
+    function forgetOthers() {
+        const who = GameArchive.who();
+        if (st.who === who || st.busy) return;
+        if (st.who !== undefined) { st.games = null; st.error = ''; st.note = ''; st.form = false; st.costs = []; }
+        st.who = who;
+    }
+    async function reload() {
+        forgetOthers();
+        paint();
+        await mount();
+        Bus.emit('games:analysed');                              // « Vu en partie » et l'accueil suivent, même sans partie nouvelle à croiser
+    }
+
     // ─── ANALYSE AVEC LE RÉPERTOIRE ──────────────────────────────────────────
     const count = c => Object.keys(readDBFor(currentRepertoire, c)).length;
     const scopeNow = () => `${currentRepertoire}|${count('w')}|${count('b')}`;
@@ -66,7 +81,8 @@ const StatsGames = (function () {
     // Lance une récupération sur chaque compte relié ; pull : GameArchive.sync ou backfill. Renvoie le nombre de parties écrites.
     async function run(pull) {
         if (st.busy) return 0;
-        const list = linked();
+        forgetOthers();
+        const who = st.who, list = linked();
         if (!list.length) return 0;
         st.busy = true; st.got = 0; st.error = ''; st.note = ''; paint();
         let added = 0, before = 0;
@@ -78,6 +94,7 @@ const StatsGames = (function () {
         } catch (e) { st.error = ERRORS[e.message] || ERRORS.http; }
         st.games = await GameArchive.all();
         st.busy = false; st.form = false;
+        if (who !== GameArchive.who()) { reload(); return 0; }   // pseudo changé pendant la récupération
         paint();
         analyse();
         StatsInsights.pump();
@@ -198,6 +215,7 @@ const StatsGames = (function () {
     }
 
     function content() {
+        forgetOthers();
         const refresh = linked().length ? `<button type="button" class="st-ibtn" data-action="statsGamesSync" ${st.busy ? 'disabled' : ''} title="Mettre à jour" aria-label="Mettre à jour">${ico('rotate-ccw')}</button>` : '';
         const head = `<div class="st-h"><h3>Parties</h3>${st.games && st.games.length ? `<span class="st-sub">${_plural(st.games.length, 'partie')}</span>` : ''}${refresh}</div>`;
         if (st.games === null) return head + '<p class="st-sub">Chargement…</p>';
@@ -216,11 +234,13 @@ const StatsGames = (function () {
     function paint() { const s = slot(); if (s) { s.innerHTML = content(); statsSyncChrome(); } }
 
     // Appelé après chaque rendu des Statistiques.
+    const missing = () => linked().some(([site, user]) => !st.games.some(g => g.site === site && g.user === user.toLowerCase()));
     async function mount() {
+        forgetOthers();
         if (st.games === null) {
             st.games = await GameArchive.all();
             paint();
-            if ((!st.games.length || GameArchive.outdated(st.games)) && linked().length && !(typeof Net !== 'undefined' && !Net.online())) sync();
+            if ((missing() || GameArchive.outdated(st.games)) && linked().length && !(typeof Net !== 'undefined' && !Net.online())) sync();
         }
         analyse();
         StatsInsights.pump();
@@ -261,10 +281,12 @@ const StatsGames = (function () {
         tip.style.left = `${Math.max(0, Math.min(r.width - tip.offsetWidth, px / W * r.width - tip.offsetWidth / 2))}px`;
     });
 
+    Bus.on('games:accounts', () => { reload().catch(e => reportError('changement de compte en ligne', e)); });
     Bus.on('elo:choice', paint);          // choix changé depuis Compte
 
     // Parties déjà croisées avec le répertoire actif ; vide tant que l'analyse de ce répertoire n'a pas commencé.
     function analysed() {
+        forgetOthers();
         if (!st.games || st.scope !== scopeNow()) return [];
         return st.games.map(g => ({ g, a: st.seen.get(g.id) })).filter(r => r.a);
     }
@@ -274,6 +296,7 @@ const StatsGames = (function () {
     let priming = false;
     async function prime() {
         if (priming) return;
+        forgetOthers();
         if (st.games !== null) { analyse(); return; }           // répertoire changé : analyse() recroise
         priming = true;
         try { st.games = await GameArchive.all(); } catch (e) { st.games = []; }
@@ -281,5 +304,5 @@ const StatsGames = (function () {
         analyse();
     }
 
-    return { content, mount, prime, analysed, pending, repaint: paint, games: () => st.games };
+    return { content, mount, prime, analysed, pending, repaint: paint, games: () => { forgetOthers(); return st.games; } };
 })();

@@ -6,7 +6,7 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok  ', name); };
 
 const mem = {};
 const dataStore = { get: k => (k in mem ? mem[k] : null), getJSON: (k, d) => (k in mem ? JSON.parse(mem[k]) : d), setJSON: (k, v) => { mem[k] = JSON.stringify(v); } };
-const appSettings = { chesscomUser: 'Moi', lichessUser: '', eloSite: '', eloSpeed: '' };
+const appSettings = { chesscomUser: 'Moi', lichessUser: 'Moi', eloSite: '', eloSpeed: '' };
 const ctx = { console, Date, Math, JSON, Number, Set, Map, Promise, RegExp, Array, encodeURIComponent, dataStore, appSettings, TextDecoder };
 vm.createContext(ctx);
 vm.runInContext(readVars(scriptPath('gameArchive.js')), ctx);
@@ -151,12 +151,37 @@ const LI = { id: 'abc', variant: 'standard', status: 'mate', speed: 'ultraBullet
     });
     await t('niveau : résumé écrit par all(), relu sans IndexedDB, nul sans compte relié', async () => {
         await A.all();
-        assert.deepStrictEqual(JSON.parse(JSON.stringify(JSON.parse(mem.chessTrainer_eloLevels))), { chesscom: { blitz: { r: 1500, n: 2 } }, lichess: { bullet: { r: 1545, n: 4 } } });
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(JSON.parse(mem.chessTrainer_eloLevels))), { chesscom: { blitz: { r: 1500, n: 2 } }, lichess: { bullet: { r: 1545, n: 4 } }, who: { chesscom: 'moi', lichess: 'moi' } });
         appSettings.eloSpeed = 'bullet';
         assert.strictEqual(A.level().speed, 'blitz');
         assert.strictEqual(A.level().r, 1500);
-        appSettings.chesscomUser = ' ';
+        appSettings.chesscomUser = appSettings.lichessUser = ' ';
         assert.strictEqual(A.level(), null);
+    });
+    await t('changement de compte : seulement les parties et l\'Elo du pseudo relié, l\'ancien compte intact au retour', async () => {
+        const emitted = [];
+        ctx.Bus = { emit: ev => emitted.push(ev) };
+        appSettings.chesscomUser = 'Moi'; A.checkAccounts(); emitted.length = 0;
+        const before = (await A.all()).map(g => g.id);
+        // « Lui » a joué la même partie « u1 » contre « Moi », et une autre à lui.
+        const other = { ...CC, uuid: 'lui1', end_time: 1700009000, black: { username: 'Tiers', rating: 1700, result: 'resigned' }, white: { username: 'Lui', rating: 1720, result: 'win' } };
+        ctx.fetch = async url => ({ status: 200, ok: true, json: async () => /archives$/.test(url) ? { archives: ['https://a/2023/11'] } : { games: [CC, other] } });
+        appSettings.chesscomUser = 'Lui';
+        assert.strictEqual(A.level(), null, 'pas l\'Elo de l\'ancien compte');
+        assert.strictEqual(A.checkAccounts(), true); assert.strictEqual(A.checkAccounts(), false);
+        assert.deepStrictEqual(emitted, ['games:accounts']);
+        assert.strictEqual((await A.all()).length, 0, 'nouveau compte : zéro');
+        assert.strictEqual(await A.sync('chesscom', 'Lui'), 2);
+        assert.strictEqual(await A.sync('chesscom', 'Lui'), 0, 'partie commune sans doublon');
+        const list = await A.all();
+        assert.strictEqual(list.length, 2); assert(list.every(g => g.user === 'lui'));
+        assert.strictEqual(A.level().r, 1720);
+        appSettings.chesscomUser = ' MOI ';
+        assert.deepStrictEqual((await A.all()).map(g => g.id), before, 'retour : les mêmes parties, sans réseau');
+        assert.strictEqual(A.level().r, 1500);
+        appSettings.chesscomUser = '';
+        assert.strictEqual((await A.all()).length, 0);
+        assert((await A.stored()).length > before.length);
     });
     console.log(`\n${n} tests réussis.`);
 })().catch(e => { console.error(e); process.exit(1); });
