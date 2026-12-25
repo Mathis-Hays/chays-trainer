@@ -13,7 +13,8 @@
 const StatsGames = (function () {
     const CHUNK = 40, ANALYZED_PLIES = 40, OPENINGS_SHOWN = 6, COSTS_SHOWN = 3;
     const SITE_NAME = GameArchive.SITE_NAME;
-    const ERRORS = { user: 'Pseudo introuvable sur ce site.', limit: 'Le site demande de patienter une minute. Réessayez ensuite.', http: 'Connexion impossible. Réessayez.' };
+    const ERRORS = { user: 'Pseudo introuvable sur ce site.', limit: 'Le site demande de patienter une minute. Réessayez ensuite.', http: 'Connexion impossible. Réessayez.',
+        part: 'Récupération interrompue : les parties déjà reçues sont gardées. Relancez pour continuer.', full: "Stockage de l'appareil plein : toutes les parties n'ont pas pu être gardées." };
 
     const st = { games: null, busy: false, got: 0, error: '', note: '', again: false, form: false, formSite: 'chesscom', scope: '', seen: new Map(), analysing: false, series: [] };
     const users = () => ({ chesscom: appSettings.chesscomUser.trim(), lichess: appSettings.lichessUser.trim() });
@@ -86,15 +87,16 @@ const StatsGames = (function () {
         if (!list.length) return 0;
         st.busy = true; st.got = 0; st.error = ''; st.note = ''; paint();
         let added = 0, before = 0;
-        try {
-            for (const [site, user] of list) {
-                added += await pull(site, user, n => { st.got = before + n; paint(); });
-                before = st.got;
-            }
-        } catch (e) { st.error = ERRORS[e.message] || ERRORS.http; }
+        const same = () => who === GameArchive.who();
+        for (const [site, user] of list) {
+            if (!same()) break;
+            try { added += await pull(site, user, n => { st.got = before + n; paint(); }, same); }
+            catch (e) { st.error = (e.message !== 'http' && ERRORS[e.message]) || (st.got > before ? ERRORS.part : ERRORS.http); }   // l'autre site peut répondre
+            before = st.got;
+        }
         st.games = await GameArchive.all();
         st.busy = false; st.form = false;
-        if (who !== GameArchive.who()) { reload(); return 0; }   // pseudo changé pendant la récupération
+        if (!same()) { reload(); return 0; }   // pseudo changé pendant la récupération
         paint();
         analyse();
         StatsInsights.pump();

@@ -7,7 +7,7 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok  ', name); };
 const mem = {};
 const dataStore = { get: k => (k in mem ? mem[k] : null), getJSON: (k, d) => (k in mem ? JSON.parse(mem[k]) : d), setJSON: (k, v) => { mem[k] = JSON.stringify(v); } };
 const appSettings = { chesscomUser: 'Moi', lichessUser: 'Moi', eloSite: '', eloSpeed: '' };
-const ctx = { console, Date, Math, JSON, Number, Set, Map, Promise, RegExp, Array, encodeURIComponent, dataStore, appSettings, TextDecoder };
+const ctx = { console, Date, Math, JSON, Number, Set, Map, Promise, RegExp, Array, encodeURIComponent, dataStore, appSettings, TextDecoder, setTimeout };
 vm.createContext(ctx);
 vm.runInContext(readVars(scriptPath('gameArchive.js')), ctx);
 const A = ctx.GameArchive;
@@ -132,7 +132,9 @@ const LI = { id: 'abc', variant: 'standard', status: 'mate', speed: 'ultraBullet
             return { status: 200, ok: true, json: async () => ({ games: /2023\/10/.test(url) ? [{ ...CC, uuid: 'ancien', end_time: 1697000000 }] : [] }) };
         };
         assert.strictEqual(await A.backfill('chesscom', 'moi'), 1);
-        assert(!urls.some(u => /2024\/01|2023\/12/.test(u)), 'mois plus récents que la plus ancienne partie : ignorés');
+        urls.length = 0;
+        assert.strictEqual(await A.backfill('chesscom', 'moi'), 0);
+        assert(!urls.some(u => /2023\/10/.test(u)), 'mois terminé déjà reçu : plus demandé');
     });
     const G = (site, speed, at, me, rated = true) => ({ site, speed, at, me, rated });
     await t('niveau : dernier Elo par site et cadence, parties non classées et cadences inconnues écartées', () => {
@@ -182,6 +184,71 @@ const LI = { id: 'abc', variant: 'standard', status: 'mate', speed: 'ultraBullet
         appSettings.chesscomUser = '';
         assert.strictEqual((await A.all()).length, 0);
         assert((await A.stored()).length > before.length);
+    });
+    // ─── Gros compte : morceaux, coupures, reprise ───
+    A._retry.waits = [0, 0]; A._retry.limitWait = 0;
+    const gros = (site, i) => site === 'chesscom'
+        ? { ...CC, uuid: 'gros' + i, end_time: Date.UTC(2015, Math.floor(i / 150), 2) / 1000 + (i % 150) * 600, white: { ...CC.white, username: 'Gros' } }
+        : { ...LI, id: 'gros' + i, createdAt: 1.5e12 + i * 6e5, lastMoveAt: 1.5e12 + i * 6e5 + 3e5, players: { ...LI.players, black: { ...LI.players.black, user: { id: 'gros' } } } };
+    await t('Chess.com, 15 000 parties : coupure passagère invisible, panne qui garde l\'acquis, reprise jusqu\'au bout sans trou', async () => {
+        appSettings.chesscomUser = 'Gros'; appSettings.lichessUser = '';
+        const months = Array.from({ length: 100 }, (_, i) => `https://a/${2015 + Math.floor(i / 12)}/${String(i % 12 + 1).padStart(2, '0')}`);
+        let calls = 0, downFrom = Infinity, asked = [];
+        ctx.fetch = async url => {
+            calls++;
+            if (/archives$/.test(url)) return { status: 200, ok: true, json: async () => ({ archives: months }) };
+            if (calls % 7 === 0) throw new TypeError('Failed to fetch');               // coupures passagères
+            if (calls % 11 === 0) return { status: 429, ok: false };
+            const m = months.indexOf(url);
+            asked.push(m);
+            if (asked.length > downFrom) throw new TypeError('Failed to fetch');
+            return { status: 200, ok: true, json: async () => ({ games: Array.from({ length: 150 }, (_, k) => gros('chesscom', m * 150 + k)) }) };
+        };
+        downFrom = 47;
+        await assert.rejects(A.backfill('chesscom', 'Gros'));
+        assert.strictEqual((await A.all()).length, 47 * 150, 'parties reçues avant la panne gardées');
+        downFrom = Infinity; asked = [];
+        assert.strictEqual(await A.backfill('chesscom', 'Gros'), 53 * 150);
+        assert.strictEqual((await A.all()).length, 15000);
+        assert(asked.every(m => m < 53), 'mois déjà reçus : pas redemandés');
+    });
+    await t('Lichess, 15 000 parties : flux coupé, repris à la bonne partie ; ordre croissant pour les 12 mois, décroissant pour l\'historique', async () => {
+        appSettings.chesscomUser = ''; appSettings.lichessUser = 'Gros';
+        const enc = new TextEncoder(), allG = Array.from({ length: 15000 }, (_, i) => gros('lichess', i));
+        let calls = 0, cut = 4000;
+        ctx.fetch = async url => {
+            calls++;
+            const q = new URL(url).searchParams, asc = q.get('sort') === 'dateAsc';
+            let list = asc ? allG.filter(g => g.createdAt >= +q.get('since')) : allG.filter(g => g.createdAt <= +q.get('until')).reverse();
+            list = list.slice(0, +q.get('max'));
+            let i = 0;
+            return { status: 200, ok: true, body: { getReader: () => ({ read: async () => {
+                if (i >= list.length) return { done: true };
+                if (i >= cut) throw new TypeError('network error');
+                const part = list.slice(i, i + 50); i += 50;
+                return { done: false, value: enc.encode(part.map(g => JSON.stringify(g)).join('\n') + '\n') };
+            } }) } };
+        };
+        assert.strictEqual(await A.backfill('lichess', 'Gros'), 15000);
+        assert(calls >= 4, 'plusieurs reprises');
+        assert.strictEqual(new Set((await A.all()).map(g => g.id)).size, 15000);
+        assert.strictEqual(await A.backfill('lichess', 'Gros'), 0);
+        allG.push(gros('lichess', 15000));
+        assert.strictEqual(await A.sync('lichess', 'Gros'), 1, 'seulement la nouvelle partie');
+    });
+    await t('une demande à la fois par site ; arrêt propre au changement de pseudo ; pseudo introuvable sans nouvel essai', async () => {
+        let now = 0, max = 0, calls = 0;
+        ctx.fetch = async () => { calls++; max = Math.max(max, ++now); await new Promise(r => setTimeout(r, 5)); now--; return { status: 200, ok: true, json: async () => ({ archives: [] }) }; };
+        await Promise.all([A.sync('chesscom', 'a'), A.sync('chesscom', 'b'), A.queue('chesscom', () => ctx.fetch())]);
+        assert.deepStrictEqual([max, calls], [1, 3]);
+        ctx.fetch = async url => { calls++; return { status: 200, ok: true, json: async () => /archives$/.test(url) ? { archives: ['https://a/2020/01', 'https://a/2020/02'] } : { games: [] } }; };
+        calls = 0;
+        await A.sync('chesscom', 'c', () => {}, () => false);
+        assert.strictEqual(calls, 1);
+        ctx.fetch = async () => { calls++; return { status: 404, ok: false }; };
+        calls = 0;
+        await assert.rejects(A.sync('chesscom', 'personne'), /user/);
+        assert.strictEqual(calls, 1);
     });
     console.log(`\n${n} tests réussis.`);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -15,7 +15,7 @@
 
 const AutoReview = (function () {
     const KEY = 'chessTrainer_autoReviewAt', EVERY = 6 * 3600e3, COUNT = 20, DELAY = 4000;
-    let running = false;
+    let running = false, again = false;
 
     const accounts = () => [['chesscom', (appSettings.chesscomUser || '').trim()], ['lichess', (appSettings.lichessUser || '').trim()]].filter(([, u]) => u);
     const due = now => now - (Number(dataStore.getJSON(KEY, 0)) || 0) >= EVERY;
@@ -30,7 +30,11 @@ const AutoReview = (function () {
         try {
             for (const [site, user] of list) {
                 let games;
-                try { games = site === 'lichess' ? await fetchLichessGames(user, COUNT) : await fetchChesscomGames(user, COUNT); }
+                try {
+                    // À son tour, après la récupération des statistiques : les sites refusent deux demandes à la fois.
+                    games = await GameArchive.queue(site, () => !accounts().some(([s, x]) => s === site && x === user) ? []
+                        : site === 'lichess' ? fetchLichessGames(user, COUNT) : fetchChesscomGames(user, COUNT));
+                }
                 catch (e) { continue; }                                     // pseudo introuvable, réseau : l'autre compte peut répondre
                 if (!games.length) continue;
                 const res = analyzeOnlineGames(games, user);
@@ -46,6 +50,7 @@ const AutoReview = (function () {
                 Bus.emit('games:reviewed', total);
             }
         } finally { running = false; }
+        if (again) { again = false; return run({ force: true }); }
         return total;
     }
 
@@ -62,7 +67,7 @@ const AutoReview = (function () {
         cleanChoices().catch(e => reportError('erreurs de premier coup', e)).then(() => run()).catch(e => reportError('parties relues au lancement', e));
     }, DELAY);
     // Autre pseudo relié : ses dernières parties sont relues sans attendre les 6 heures.
-    Bus.on('games:accounts', () => { run({ force: true }).catch(e => reportError('parties relues au changement de compte', e)); });
+    Bus.on('games:accounts', () => { if (running) { again = true; return; } run({ force: true }).catch(e => reportError('parties relues au changement de compte', e)); });
 
     return { run, cleanChoices, accounts, KEY, EVERY };
 })();

@@ -12,7 +12,7 @@
  *   Lichess, parties analysées : err / oppErr [imprécisions, erreurs, gaffes, ACPL], phases { opening, middlegame, endgame }, ev (centipions du point de vue des Blancs, mat : ±(MATE − n)), div [milieu, finale].
  * Stockage IndexedDB (« chays-games ») : trop volumineux pour localStorage, recalculable, donc ni sauvegardé ni synchronisé. Une partie d'une version antérieure est retéléchargée.
  * 12 mois par défaut ; backfill remonte tout l'historique, MAX_PER_SITE parties au plus.
- * Requêtes l'une après l'autre, comme le demandent les deux sites ; Lichess est lu en flux. Sans IndexedDB : mémoire de la session.
+ * Requêtes l'une après l'autre (queue), comme le demandent les deux sites ; Lichess est lu en flux ; parties rangées par morceaux, reprise après une coupure. Sans IndexedDB : mémoire de la session.
  * Niveau réel : dernier Elo par site et par cadence, gardé en résumé (chessTrainer_eloLevels, local) pour être lu sans attendre IndexedDB.
  * Comptes : l'appareil garde les parties de tous les pseudos déjà reliés (revenir à l'un d'eux ne retélécharge rien), mais all() et level()
  *   ne rendent que celles des pseudos reliés maintenant. checkAccounts(), appelé quand les pseudos ont pu changer, annonce Bus 'games:accounts'.
@@ -22,7 +22,7 @@
 'use strict';
 
 const GameArchive = (function () {
-    const SCHEMA = 2, MAX_PER_SITE = 10000, MONTHS = 12, STORE = 'games', MATE = 10000, MAX_RATING_STEP = 64;
+    const SCHEMA = 2, MAX_PER_SITE = 40000, PACK = 200, MONTHS = 12, STORE = 'games', MATE = 10000, MAX_RATING_STEP = 64;
     const CC_DRAWS = ['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient'];
     const CC_ENDS = { checkmated: 'mate', resigned: 'resign', timeout: 'time', abandoned: 'abandon', stalemate: 'stalemate', agreed: 'draw', repetition: 'draw', insufficient: 'draw', '50move': 'draw', timevsinsufficient: 'draw' };
     const LI_ENDS = { mate: 'mate', resign: 'resign', outoftime: 'time', timeout: 'abandon', stalemate: 'stalemate', draw: 'draw' };
@@ -31,6 +31,7 @@ const GameArchive = (function () {
     const SPEEDS = [['bullet', 'Bullet'], ['blitz', 'Blitz'], ['rapid', 'Rapide'], ['classical', 'Classique'], ['daily', 'Par correspondance']];
     const SITE_NAME = { chesscom: 'Chess.com', lichess: 'Lichess' };
     const USER_PREF = { chesscom: 'chesscomUser', lichess: 'lichessUser' };
+    const MONTHS_KEY = 'chessTrainer_gameMonths';                // mois Chess.com terminés déjà reçus : { pseudo: ['AAAA/MM'] }
     const LEVELS_KEY = 'chessTrainer_eloLevels';
 
     // ─── NORMALISATION (pure) ────────────────────────────────────────────────
@@ -190,98 +191,154 @@ const GameArchive = (function () {
             puts.forEach(g => st.put(g));
             drops.forEach(id => st.delete(id));
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onerror = tx.onabort = () => reject(tx.error && tx.error.name === 'QuotaExceededError' ? new Error('full') : tx.error || new Error('http'));
         });
     }
 
     // ─── RÉCUPÉRATION ────────────────────────────────────────────────────────
+    // Un gros compte se récupère par morceaux, rangés au fur et à mesure : une coupure ne perd rien, relancer continue.
+    // Erreur passagère (réseau, serveur, trop de demandes) : nouveaux essais après une pause, puis l'erreur remonte.
+    const retry = { waits: [2000, 8000, 20000], limitWait: 61000 };
+    const pause = ms => new Promise(r => setTimeout(r, ms));
+    const failure = res => res.status === 404 ? new Error('user') : res.status === 429 ? new Error('limit') : new Error('http');
+    const backoff = (e, i) => pause(e.message === 'limit' ? retry.limitWait : retry.waits[i]);
+    const final = e => ['user', 'full'].includes(e.message);
+
+    // Les deux sites refusent les demandes simultanées : une seule récupération à la fois par site.
+    const lines = {};
+    function queue(site, fn) {
+        const next = (lines[site] || Promise.resolve()).then(fn);
+        lines[site] = next.catch(() => {});
+        return next;
+    }
+
     async function json(url) {
-        const res = await fetch(url);
-        if (res.status === 404) throw new Error('user');
-        if (res.status === 429) throw new Error('limit');
-        if (!res.ok) throw new Error('http');
-        return res.json();
+        for (let i = 0; ; i++) {
+            try {
+                const res = await fetch(url);
+                if (!res.ok) throw failure(res);
+                return await res.json();
+            } catch (e) {
+                if (final(e) || i >= retry.waits.length) throw e;
+                await backoff(e, i);
+            }
+        }
     }
     const monthOf = t => new Date(t).toISOString().slice(0, 7).replace('-', '/');
 
-    // Chess.com : archives mensuelles, de la plus récente à la plus ancienne. range : { from?, to?, last?, max }, mois « AAAA/MM » compris.
-    async function pullChesscom(user, range, onProgress) {
-        const u = encodeURIComponent(user.toLowerCase());
-        let months = (await json(`https://api.chess.com/pub/player/${u}/games/archives`)).archives || [];
-        if (range.last) months = months.slice(-range.last);
-        const out = [];
+    // Range les parties reçues d'un compte ; une partie déjà connue n'est réécrite que si sa version est dépassée. Au-delà de
+    // MAX_PER_SITE, les plus anciennes partent. Partie jouée entre deux de mes pseudos : chacun garde la sienne (identifiant suivi du pseudo).
+    async function sink(site, user) {
+        const u = user.toLowerCase(), stored = await read(), owner = new Map(stored.map(g => [g.id, g.user]));
+        const byId = new Map(stored.filter(g => g.site === site && g.user === u).map(g => [g.id, g]));
+        const box = { list: () => [...byId.values()], size: () => byId.size, written: 0 };
+        box.add = async pulled => {
+            pulled.forEach(g => { if (owner.has(g.id) && owner.get(g.id) !== g.user) g.id += '|' + g.user; });
+            const fresh = pulled.filter(g => !byId.has(g.id) || (byId.get(g.id).v || 1) < SCHEMA);
+            if (!fresh.length) return;
+            const next = new Map(byId);
+            fresh.forEach(g => next.set(g.id, g));
+            const drops = next.size > MAX_PER_SITE ? [...next.values()].sort((a, b) => a.at - b.at).slice(0, next.size - MAX_PER_SITE).map(g => g.id) : [];
+            await write(fresh, drops);
+            fresh.forEach(g => { byId.set(g.id, g); owner.set(g.id, g.user); });
+            drops.forEach(id => { byId.delete(id); owner.delete(id); });
+            box.written += fresh.length;
+        };
+        return box;
+    }
+
+    // Chess.com : archives mensuelles, de la plus récente à la plus ancienne, rangées mois par mois. Un mois terminé et déjà reçu n'est
+    // plus demandé (MONTHS_KEY, local) tant que l'archive en garde des parties à jour : un mois manqué est donc repris la fois suivante.
+    // last : nombre de mois regardés (absent : tout l'historique) ; full : s'arrêter quand l'archive est pleine.
+    async function pullChesscom(user, { last, full }, box, onProgress, alive) {
+        const u = user.toLowerCase(), now = monthOf(Date.now());
+        const doneOf = () => { const all = dataStore.getJSON(MONTHS_KEY, null) || {}; return { all, mine: Array.isArray(all[u]) ? all[u] : [] }; };
+        const kept = new Set(), stale = new Set();
+        box.list().forEach(g => ((g.v || 1) >= SCHEMA ? kept : stale).add(monthOf(g.at)));
+        const known = new Set(doneOf().mine.filter(m => kept.has(m) && !stale.has(m)));
+        let months = (await json(`https://api.chess.com/pub/player/${encodeURIComponent(u)}/games/archives`)).archives || [], got = 0;
+        if (last) months = months.slice(-last);
         for (const url of months.slice().reverse()) {
+            if (!alive() || (full && box.size() >= MAX_PER_SITE)) return;
             const month = url.slice(-7);
-            if (range.to && month > range.to) continue;
-            if (range.from && month < range.from) break;
+            if (known.has(month)) continue;
             let data;
-            try { data = await json(url); } catch (e) { if (e.message === 'limit') throw e; continue; }   // mois en cours parfois absent
-            (data.games || []).forEach(g => { const n = fromChesscom(g, user); if (n) out.push(n); });
-            onProgress(out.length);
-            if (out.length >= range.max) break;
+            try { data = await json(url); } catch (e) { if (e.message === 'user') continue; throw e; }   // mois en cours parfois absent (404)
+            const games = (data.games || []).map(g => fromChesscom(g, user)).filter(Boolean);
+            await box.add(games);
+            if (month < now) { const d = doneOf(); dataStore.setJSON(MONTHS_KEY, { ...d.all, [u]: [...new Set([...d.mine, month])] }); }
+            onProgress(got += games.length);
         }
-        return out;
     }
 
-    // Lichess : réponse lue au fil de l'eau, la progression avance pendant le téléchargement. range : { since?, until?, max }.
-    async function pullLichess(user, range, onProgress) {
-        const q = `max=${range.max}${range.since ? `&since=${range.since}` : ''}${range.until ? `&until=${range.until}` : ''}`;
-        const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?${q}&moves=true&opening=false&accuracy=true&clocks=true&evals=true&division=true`;
-        const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
-        if (res.status === 404) throw new Error('user');
-        if (res.status === 429) throw new Error('limit');
-        if (!res.ok) throw new Error('http');
-        const out = [];
-        const line = l => { if (!l.trim()) return; try { const n = fromLichess(JSON.parse(l), user); if (n) out.push(n); } catch (e) { /* ligne illisible */ } };
-        if (res.body && res.body.getReader && typeof TextDecoder !== 'undefined') {
-            const reader = res.body.getReader(), decoder = new TextDecoder();
-            let rest = '';
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                const parts = (rest + decoder.decode(value, { stream: true })).split('\n');
-                rest = parts.pop();
-                parts.forEach(line);
-                onProgress(out.length);
+    // Lichess : réponse lue au fil de l'eau et rangée par paquets de PACK. since : de la plus ancienne à la plus récente ; until : l'inverse.
+    // Ainsi l'archive n'a jamais de trou : après une coupure, la demande suivante repart de la dernière partie reçue.
+    async function pullLichess(user, range, box, onProgress, alive) {
+        const asc = !range.until;
+        let cursor = asc ? range.since : range.until, got = 0, tries = 0;
+        for (;;) {
+            let pack = [], moved = false;
+            const line = l => {
+                if (!l.trim()) return;
+                let raw;
+                try { raw = JSON.parse(l); } catch (e) { return; }                   // ligne coupée ou illisible
+                if (Number.isFinite(raw.createdAt)) { cursor = raw.createdAt + (asc ? 1 : -1); moved = true; }
+                const n = fromLichess(raw, user);
+                if (n) { pack.push(n); got++; }
+            };
+            const flush = async () => { const p = pack; pack = []; if (p.length) await box.add(p); onProgress(got); };
+            try {
+                const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?max=${asc ? MAX_PER_SITE : MAX_PER_SITE - box.size()}`
+                    + `&${asc ? 'since' : 'until'}=${cursor}&sort=${asc ? 'dateAsc' : 'dateDesc'}&moves=true&opening=false&accuracy=true&clocks=true&evals=true&division=true`;
+                const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
+                if (!res.ok) throw failure(res);
+                if (res.body && res.body.getReader && typeof TextDecoder !== 'undefined') {
+                    const reader = res.body.getReader(), decoder = new TextDecoder();
+                    let rest = '';
+                    for (;;) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        const parts = (rest + decoder.decode(value, { stream: true })).split('\n');
+                        rest = parts.pop();
+                        parts.forEach(line);
+                        if (!alive()) { await flush(); if (reader.cancel) await reader.cancel(); return; }
+                        if (pack.length >= PACK) await flush(); else onProgress(got);
+                    }
+                    line(rest);
+                } else (await res.text()).split('\n').forEach(line);
+                await flush();
+                return;
+            } catch (e) {
+                if (final(e)) throw e;
+                await flush();                                                       // ce qui est arrivé avant la coupure
+                if (moved) tries = 0;
+                if (tries >= retry.waits.length || !alive()) throw e;
+                await backoff(e, tries++);
             }
-            line(rest);
-        } else (await res.text()).split('\n').forEach(line);
-        onProgress(out.length);
-        return out;
+        }
     }
 
-    // Range des parties reçues ; une partie déjà connue n'est réécrite que si sa version est dépassée. Au-delà de MAX_PER_SITE, les plus anciennes partent.
-    // Partie jouée entre deux de mes pseudos : chacun garde la sienne (identifiant suivi du pseudo pour le second).
-    async function store(have, pulled) {
-        const owner = new Map((await read()).map(g => [g.id, g.user]));
-        pulled.forEach(g => { if (owner.has(g.id) && owner.get(g.id) !== g.user) g.id += '|' + g.user; });
-        const byId = new Map(have.map(g => [g.id, g])), fresh = pulled.filter(g => !byId.has(g.id) || (byId.get(g.id).v || 1) < SCHEMA);
-        fresh.forEach(g => byId.set(g.id, g));
-        const total = [...byId.values()].sort((a, b) => a.at - b.at);
-        await write(fresh, total.slice(0, Math.max(0, total.length - MAX_PER_SITE)).map(g => g.id));
-        return fresh.length;
-    }
-    async function mine(site, user) { const u = user.toLowerCase(); return (await read()).filter(g => g.site === site && g.user === u); }
+    // Complète l'archive d'un site (12 derniers mois) ; renvoie le nombre de parties écrites. Erreur : 'user' | 'limit' | 'full' | réseau.
+    // alive() faux : la récupération s'arrête proprement (pseudo changé).
+    const sync = (site, user, onProgress = () => {}, alive = () => true) => queue(site, async () => {
+        const box = await sink(site, user);
+        if (site === 'lichess') {
+            const latest = box.list().filter(g => (g.v || 1) >= SCHEMA).reduce((m, g) => Math.max(m, g.start || g.at), 0);
+            await pullLichess(user, { since: latest ? latest + 1 : Date.now() - MONTHS * 30 * 864e5 }, box, onProgress, alive);
+        } else await pullChesscom(user, { last: MONTHS }, box, onProgress, alive);
+        return box.written;
+    });
 
-    // Complète l'archive d'un site depuis la dernière partie à jour (12 mois sans archive) ; renvoie le nombre de parties écrites. Erreur : 'user' | 'limit' | 'http'.
-    async function sync(site, user, onProgress = () => {}) {
-        const have = await mine(site, user), current = have.filter(g => (g.v || 1) >= SCHEMA), latest = current.length ? current[current.length - 1].at : 0;
-        const pulled = site === 'lichess'
-            ? await pullLichess(user, { since: latest ? latest + 1 : Date.now() - MONTHS * 30 * 864e5, max: MAX_PER_SITE }, onProgress)
-            : await pullChesscom(user, latest ? { from: monthOf(latest), last: MONTHS, max: MAX_PER_SITE } : { last: MONTHS, max: MAX_PER_SITE }, onProgress);
-        return store(have, pulled);
-    }
-
-    // Remonte tout l'historique au-delà de la plus ancienne partie connue ; renvoie le nombre de parties ajoutées.
-    async function backfill(site, user, onProgress = () => {}) {
-        const have = await mine(site, user), room = MAX_PER_SITE - have.length;
-        if (room <= 0) return 0;
-        const oldest = have.length ? have[0] : null;
-        const pulled = site === 'lichess'
-            ? await pullLichess(user, { until: oldest ? (oldest.start || oldest.at) - 1 : 0, max: room }, onProgress)
-            : await pullChesscom(user, { to: oldest ? monthOf(oldest.at) : '', max: room }, onProgress);
-        return store(have, pulled);
-    }
+    // Remonte tout l'historique ; renvoie le nombre de parties ajoutées. Relancé après une coupure, il continue.
+    const backfill = (site, user, onProgress = () => {}, alive = () => true) => queue(site, async () => {
+        const box = await sink(site, user);
+        if (box.size() >= MAX_PER_SITE) return 0;
+        if (site === 'lichess') {
+            const oldest = box.list().reduce((m, g) => Math.min(m, g.start || g.at), Infinity);
+            await pullLichess(user, { until: Number.isFinite(oldest) ? oldest - 1 : Date.now() }, box, onProgress, alive);
+        } else await pullChesscom(user, { full: true }, box, onProgress, alive);
+        return box.written;
+    });
 
     // Archive antérieure au résumé : il est calculé une fois, sans attendre l'ouverture des Statistiques, après l'intro.
     if (typeof window !== 'undefined' && !(dataStore.getJSON(LEVELS_KEY, null) || {}).who) Bus.afterIntro(() => { all().catch(() => {}); }, 300);
@@ -290,5 +347,5 @@ const GameArchive = (function () {
 
     const saveDerived = list => write(list, []);             // résultats calculés sur des parties déjà gardées
 
-    return { SITE_NAME, SCHEMA, MATE, saveDerived, sansFromPgn, clocksFromPgn, fromChesscom, fromLichess, tally, withPreGame, outdated, eloSeries, eloLevels, pickElo, level, who, checkAccounts, all, stored: read, sync, backfill };
+    return { SITE_NAME, SCHEMA, MATE, saveDerived, sansFromPgn, clocksFromPgn, fromChesscom, fromLichess, tally, withPreGame, outdated, eloSeries, eloLevels, pickElo, level, who, checkAccounts, all, stored: read, queue, sync, backfill, _retry: retry };
 })();
