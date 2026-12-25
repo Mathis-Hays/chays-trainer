@@ -48,6 +48,33 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok  ', name); };
         assert.strictEqual(w.eval('HomePanels.novelties().length'), 1, 'relire la même partie ne la double pas');
     });
 
+    await t('« À traiter » par compte : autre pseudo relié, seules ses parties ; retour, les anciennes ; PGN collé et pseudo inconnu gardés', async () => {
+        const vs = () => JSON.parse(w.eval(`JSON.stringify(HomePanels.novelties().map(x => x.vs).sort())`)), tick = () => new Promise(r => setTimeout(r, 300));
+        w.eval(`(() => {
+            const l = readLedger(), id = Object.keys(l)[0], add = (k, o) => { l[k] = { ...JSON.parse(JSON.stringify(l[id])), ...o }; if (!o.me) delete l[k].me; };
+            add('chess.com/game/live/9', { src: 'chesscom', vs: 'DeMoi', me: 'moi', at: 1 });
+            add('chess.com/game/live/8', { src: 'chesscom', vs: 'Ancienne', at: 5000000 });
+            add('pgn:zz', { src: 'pgn', vs: 'Colle', at: 2 });
+            writeLedger(l);
+            window.__f = window.fetch;
+            window.fetch = async url => /archives$/.test(url) ? { status: 200, ok: true, json: async () => ({ archives: ['https://a/2026/12'] }) }
+                : { status: 200, ok: true, json: async () => ({ games: [{ rules: 'chess', end_time: 1790000000, pgn: '[White "Zoe"]\\n[Black "DeZoe"]\\n[Link "https://www.chess.com/game/live/77"]\\n\\n1. e4 d5 2. exd5 *' }] }) };
+            setPref('chesscomUser', 'Zoe');
+        })()`);
+        await tick();
+        assert.deepStrictEqual(vs(), ['Ancienne', 'Colle', 'DeZoe', 'Ondine'], 'relues sans attendre 6 h ; « Ondine » vient d\'un PGN sans adresse');
+        assert.strictEqual(w.eval(`attributeLedger([{ site: 'chesscom', color: 'w', start: 5000500, user: 'moi' }])`), 1);
+        assert.deepStrictEqual(vs(), ['Colle', 'DeZoe', 'Ondine'], 'ancienne partie rattachée à « moi »');
+        assert.strictEqual(w.eval(`attributeLedger([{ site: 'chesscom', color: 'w', start: 5000500, user: 'moi' }])`), 0);
+        w.eval(`window.fetch = window.__f; setPref('chesscomUser', 'Moi')`);
+        await tick();
+        assert.deepStrictEqual(vs(), ['Ancienne', 'Colle', 'DeMoi', 'Ondine']);
+        w.eval(`setPref('chesscomUser', '')`);
+        assert.strictEqual(vs().length, 5, 'aucun compte relié : tout reste visible');
+        w.eval(`setPref('chesscomUser', 'Moi')`);
+        await tick();
+    });
+
     await t('réseau en panne : silence, rien d\'écrit', async () => {
         w.eval(`window.fetch = () => Promise.reject(new Error('coupé')); dataStore.setJSON(AutoReview.KEY, 0)`);
         const res = await w.eval('AutoReview.run()');

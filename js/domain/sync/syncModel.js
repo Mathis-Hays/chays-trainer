@@ -13,7 +13,7 @@
  *   chessTrainer_endgames        'endgames'  exercice → { tries, wins, perfect, best, last, stars? }
  *   chessTrainer_activity        'activity'  jour (AAAA-MM-JJ) → { a: essais, f: erreurs, p?: passages hors révision (série seule) }
  *   chessTrainer_prefs           'prefs'     préférence → { v: valeur, at: date du choix } (échiquier, pièces, flèches)
- *   chessTrainer_gameLedger      'games'     partie analysée → { src, at, first, last, vs?, v: { 'rép|couleur': verdict }, counted: { … } }
+ *   chessTrainer_gameLedger      'games'     partie analysée → { src, at, first, last, vs?, me?, v: { 'rép|couleur': verdict }, counted: { … } }
  *   chessTrainer_timedRecord     'record'    record du contre-la-montre (nombre) : le plus grand l'emporte
  *   chessTrainer_survivalRecord  'record'    record de la Survie (nombre) : le plus grand l'emporte
  *   chessTrainer_daily           'daily'     jour → { r, k, c, rep, at } : défi du jour, le premier essai (at le plus ancien) l'emporte
@@ -229,6 +229,8 @@ const SyncModel = (function () {
                       first: pos.length ? Math.min(...pos) : 0, last: Math.max(num(l.last), num(r.last)) };
         const vs = minStr(l.vs || null, r.vs || null);                 // adversaire : le même des deux côtés, sinon ordre fixe
         if (vs) out.vs = vs;
+        const me = minStr(l.me || null, r.me || null);                 // mon pseudo dans la partie : même règle
+        if (me) out.me = me;
         out.v = mergeMap(b && b.v, l.v, r.v, (bb, ll, rr) => mergePref(bb, ll, rr));
         out.counted = mergeMap(b && b.counted, l.counted, r.counted, (bb, ll, rr) => {
             const a = num(ll.at), c = num(rr.at);

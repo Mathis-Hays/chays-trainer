@@ -94,7 +94,8 @@ function _deviationAt(uci, ply, color, db, opp, playedAt) {
 // chessTrainer_gameLedger : identifiant de partie → {
 //   src     : 'lichess' | 'chesscom' | 'pgn' · at : date de la partie (0 : inconnue)
 //   first / last : première et dernière analyse
-//   vs      : adversaire (en-têtes White / Black)
+//   vs      : adversaire (en-têtes White / Black) · me : mon pseudo, en minuscules (parties Chess.com et Lichess
+//             seulement ; absent avant fin décembre 2026) : « À traiter » ne montre que les comptes reliés (ledgerMine)
 //   v       : { 'rép|couleur': { kind, ply, by, at, path? } }   verdict de la dernière analyse ; path (coups UCI) :
 //             nouveauté ou hors répertoire, la position où ma réponse manque (accueil : « Nouveautés à traiter »)
 //   counted : { 'rép|couleur': { at } } }                 erreur comptée : une seule fois, sur tous les appareils
@@ -142,6 +143,31 @@ function writeLedger(l) {
            .slice(0, ids.length - GAME_LEDGER_KEEP).forEach(id => { delete l[id]; });
     }
     dataStore.setJSON(GAME_LEDGER_KEY, l);
+}
+
+// Partie du journal à montrer : jouée par un pseudo relié. PGN collé, partie sans pseudo connu, ou aucun compte relié : toujours.
+function ledgerMine(g) {
+    const linked = { chesscom: (appSettings.chesscomUser || '').trim().toLowerCase(), lichess: (appSettings.lichessUser || '').trim().toLowerCase() };
+    if (!g.me || !(g.src in linked) || !(linked.chesscom || linked.lichess)) return true;
+    return linked[g.src] === g.me;
+}
+
+// Parties notées avant le champ me : le pseudo est retrouvé dans l'archive de l'appareil (même site, même couleur, même
+// heure de début à 2 s près ; un seul pseudo possible). archive : GameArchive.stored(). Renvoie le nombre de parties rattachées.
+function attributeLedger(archive) {
+    const ledger = readLedger(), bySec = new Map();
+    const todo = Object.values(ledger).filter(g => g && !g.me && g.at && (g.src === 'chesscom' || g.src === 'lichess'));
+    if (!todo.length || !archive.length) return 0;
+    archive.forEach(x => { const s = Math.floor((x.start || 0) / 1000); bySec.set(s, (bySec.get(s) || []).concat(x)); });
+    let n = 0;
+    todo.forEach(g => {
+        const s = Math.floor(g.at / 1000), colors = Object.keys(g.v || {}).map(k => k.slice(-1));
+        const names = new Set([s - 1, s, s + 1].flatMap(k => bySec.get(k) || [])
+            .filter(x => x.site === g.src && colors.includes(x.color) && Math.abs(x.start - g.at) < 2000).map(x => x.user));
+        if (names.size === 1) { g.me = [...names][0]; n++; }
+    });
+    if (n) writeLedger(ledger);
+    return n;
 }
 
 // Ancienne signature (chessTrainer_reviewedGames) : seulement relue.
@@ -253,6 +279,8 @@ function reviewGame(game, color, rep, base, ledger) {
     if (!entry.at && at) entry.at = at;
     const vs = color === 'w' ? game.headers.Black : game.headers.White;
     if (vs && vs !== '?') entry.vs = String(vs).slice(0, 40);
+    const me = color === 'w' ? game.headers.White : game.headers.Black;
+    if (entry.src !== 'pgn' && me && me !== '?') entry.me = String(me).trim().toLowerCase().slice(0, 40);
     entry.last = now;
     entry.v[scope] = { kind, ply, by, at: now };
     if (kind === 'novelty' || kind === 'out')      // position où ma réponse manque : après le coup adverse, ou avant le mien

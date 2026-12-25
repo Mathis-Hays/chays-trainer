@@ -212,10 +212,11 @@ t('journal des parties : verdict le plus récent, première erreur comptée gard
 
 t('journal des parties : adversaire et chemin de la nouveauté gardés à la fusion', () => {
     const L = 'chessTrainer_gameLedger';
-    const l = { g: { src: 'pgn', at: 1, first: 5, last: 9, vs: 'Bob', v: { 'G|w': { kind: 'novelty', ply: 3, by: 'opp', at: 9, path: ['e2e4', 'd7d5'] } }, counted: {} } };
+    const l = { g: { src: 'pgn', at: 1, first: 5, last: 9, vs: 'Bob', me: 'ana', v: { 'G|w': { kind: 'novelty', ply: 3, by: 'opp', at: 9, path: ['e2e4', 'd7d5'] } }, counted: {} } };
     const r = { g: { src: 'pgn', at: 1, first: 5, last: 7, v: { 'G|w': { kind: 'theory', ply: -1, by: null, at: 7 } }, counted: {} } };
     const m = S.merge(L, { g: { src: 'pgn', at: 1, first: 5, last: 5, v: {}, counted: {} } }, l, r);
     assert.strictEqual(m.g.vs, 'Bob');
+    assert.strictEqual(m.g.me, 'ana'); assert.strictEqual(S.merge(L, null, r, l).g.me, 'ana', 'pseudo gardé dans les deux sens');
     assert.deepStrictEqual(m.g.v['G|w'].path, ['e2e4', 'd7d5']);
 });
 

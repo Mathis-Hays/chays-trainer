@@ -52,7 +52,8 @@ const AutoReview = (function () {
     // Erreurs de premier coup comptées avant la règle du choix d'ouverture : retirées une fois (undoOpeningChoices).
     async function cleanChoices() {
         const archive = typeof GameArchive !== 'undefined' ? await GameArchive.stored().catch(() => []) : [];
-        if (!undoOpeningChoices(archive)) return;
+        const named = attributeLedger(archive);                             // parties notées sans pseudo : « À traiter » par compte
+        if (!undoOpeningChoices(archive) && !named) return;
         if (_gameScreenShown() && gameMode === 'play') loadDB();
         Bus.emit('games:reviewed', { games: 0, novelties: 0, newMistakes: 0 });
     }
@@ -60,6 +61,8 @@ const AutoReview = (function () {
     if (typeof window !== 'undefined') Bus.afterIntro(() => {
         cleanChoices().catch(e => reportError('erreurs de premier coup', e)).then(() => run()).catch(e => reportError('parties relues au lancement', e));
     }, DELAY);
+    // Autre pseudo relié : ses dernières parties sont relues sans attendre les 6 heures.
+    Bus.on('games:accounts', () => { run({ force: true }).catch(e => reportError('parties relues au changement de compte', e)); });
 
     return { run, cleanChoices, accounts, KEY, EVERY };
 })();

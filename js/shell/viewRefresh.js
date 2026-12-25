@@ -37,6 +37,12 @@ Bus.on('seen:ready', () => {
     if (typeof renderHomeSummary === 'function') renderHomeSummary();
 });
 
+// Autre pseudo Chess.com ou Lichess relié : « À traiter » et les compteurs de nouveautés suivent.
+Bus.on('games:accounts', () => {
+    if (typeof renderHomeSummary === 'function') renderHomeSummary();
+    if (typeof initTraining === 'function' && !_viewHidden('home-tab-training')) initTraining();
+});
+
 // Parties relues au lancement (AutoReview, lot 5) : le plan d'Aujourd'hui et les écrans affichés se mettent à jour.
 Bus.on('games:reviewed', () => {
     if (typeof renderHomeSummary === 'function') renderHomeSummary();

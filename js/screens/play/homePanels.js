@@ -38,14 +38,14 @@ const HomePanels = (function () {
         }).join(' ');
     }
 
-    // Nouveautés du répertoire actif encore sans réponse : { id, color, path, at, vs, kind }.
+    // Nouveautés du répertoire actif encore sans réponse, dans les parties des comptes reliés (ledgerMine) : { id, color, path, at, vs, kind }.
     function novelties() {
         const ledger = readLedger(), out = [];
         ['w', 'b'].forEach(color => {
             const db = readDBFor(currentRepertoire, color), scope = currentRepertoire + '|' + color;
             Object.keys(ledger).forEach(id => {
                 const g = ledger[id], v = g.v && g.v[scope];
-                if (!v || !Array.isArray(v.path) || !['novelty', 'out'].includes(v.kind)) return;
+                if (!v || !ledgerMine(g) || !Array.isArray(v.path) || !['novelty', 'out'].includes(v.kind)) return;
                 let key;
                 try { key = Chess.key(Chess.replay(v.path)); } catch (e) { return; }
                 if (!db[key]) out.push({ id, color, path: v.path, at: g.at || v.at, vs: g.vs, kind: v.kind });
@@ -82,7 +82,7 @@ const HomePanels = (function () {
     // Parties : « Répondre » seulement sur celles qui attendent encore une réponse (les mêmes que les Nouveautés).
     function gameRows() {
         const ledger = readLedger(), todo = novelties();
-        const ids = Object.keys(ledger).filter(id => ['w', 'b'].some(c => ledger[id].v && ledger[id].v[currentRepertoire + '|' + c]))
+        const ids = Object.keys(ledger).filter(id => ledgerMine(ledger[id]) && ['w', 'b'].some(c => ledger[id].v && ledger[id].v[currentRepertoire + '|' + c]))
             .sort((a, b) => (ledger[b].last || 0) - (ledger[a].last || 0)).slice(0, LIST_CAP);
         shownGames = [];
         if (!ids.length) return `<div class="hp-empty">${ico('flame')}<b>Aucune partie analysée</b>
